@@ -26,6 +26,10 @@
   .msg { margin-top:10px; font-weight:600; } .err { color:var(--bad); } .ok { color:var(--brand); } .muted { color:var(--muted); }
   .hidden { display:none; } .photo { width:100%; max-height:280px; object-fit:cover; border-radius:6px; border:1px solid var(--line); margin-bottom:10px; }
   .tabs { margin-bottom:12px; }
+  #settingsBox label { color:var(--ink); margin:0; }
+  #settingsBox input[type=checkbox] { width:22px; height:22px; flex:none; }
+  #settingsBox select, #settingsBox input[type=number] { width:130px; flex:none; }
+  #settingsBox h3 { font-size:1rem; margin:16px 0 4px; }
 </style>
 </head>
 <body>
@@ -45,6 +49,7 @@
   </div>
 </main>
 
+<script src="/features.js"></script>
 <script>
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -123,6 +128,7 @@ async function leavesPanel(el, canDecide) {
 // ---------- Teacher ----------
 async function teacher() {
   const classes = await api('/classes'); let photo = null;
+  let cfg = {}; try { cfg = (await Features.api('/api/settings')).values; } catch (e) {}
   $('view').innerHTML = `
     <div class="card"><button class="ghost" id="checkin">Mark my attendance</button><div id="ciMsg" class="msg"></div></div>
     <div class="card" id="startCard">
@@ -146,11 +152,19 @@ async function teacher() {
   };
   $('startBtn').onclick = async () => {
     try {
-      if (!photo) throw new Error('Take a photo of the students first');
+      if (!photo && cfg.class_photo_required !== false) throw new Error('Take a photo of the students first');
       msg($('stMsg'), 'Getting your location...', true);
       const r = await api('/sessions/start', { ...(await getPos()), photo, class_id: +$('cls').value, subject: $('subj').value.trim(), minutes: +$('mins').value });
       msg($('stMsg'), '', true); $('startCard').classList.add('hidden'); $('liveCard').classList.remove('hidden');
       const refresh = await sessionPanel($('panel'), r.session_id, true);
+      if (cfg.class_photo_match && photo) (async () => { // auto-tick students found in the class photo
+        try {
+          const img = new Image(); img.src = photo; await img.decode();
+          const m = await Features.matchClassPhoto(img, +$('cls').value, cfg.face_threshold);
+          for (const id of m.presentIds) await api('/sessions/' + r.session_id + '/override', { student_id: id, present: true });
+          refresh();
+        } catch (e) {}
+      })();
       timer = setInterval(refresh, 5000);
       $('closeBtn').onclick = async () => { await api(`/sessions/${r.session_id}/close`, {}); clearInterval(timer); teacher(); };
     } catch (e) { msg($('stMsg'), e.message); }
@@ -166,6 +180,8 @@ function student() {
     <h2>Apply for leave</h2><div class="card"><label for="lf">From</label><input id="lf" type="date"><label for="lt">To</label><input id="lt" type="date">
       <label for="lr">Reason</label><input id="lr"><button id="lsend">Send request</button><div id="lmsg" class="msg"></div><div id="lv" style="margin-top:12px"></div></div>`;
   let sid = null;
+  let cfg = {};
+  try { Features.api('/api/settings').then(d => { cfg = d.values; if (cfg.selfie_required === false) $('sf').previousElementSibling.textContent = 'Selfie (optional)'; }).catch(() => {}); } catch (e) {}
   const stats = async () => { const s = await api('/student/stats');
     $('stats').innerHTML = s.length ? '<table>' + s.map(x => { const p = Math.round(100 * x.present / x.total);
       return `<tr><td>${esc(x.subject)}</td><td class="${p < 75 ? 'err' : 'ok'}">${p}% (${x.present}/${x.total})</td></tr>`; }).join('') + '</table><p class="muted">Below 75% is shown in red.</p>' : '<span class="muted">No lectures recorded yet.</span>'; };
@@ -181,17 +197,24 @@ function student() {
     msg($('lmsg'), 'Leave request sent', true); leavesPanel($('lv'), false); } catch (e) { msg($('lmsg'), e.message); } };
   $('markBtn').onclick = async () => {
     try { msg($('mkMsg'), 'Getting your location...', true);
-      const f = $('sf').files[0]; if (!f) throw new Error('Take a selfie first');
-      const r = await api('/attendance/mark', { ...(await getPos()), selfie: await resize(f, 480), session_id: sid });
-      msg($('mkMsg'), `Marked present (${r.distance_m} m from teacher)`, true); poll(); stats();
+      const f = $('sf').files[0]; if (!f && cfg.selfie_required !== false) throw new Error('Take a selfie first');
+      const selfie = f ? await resize(f, 480) : null;
+      let descriptor = null;
+      if (selfie && cfg.face_mode !== 'off') {
+        msg($('mkMsg'), 'Checking your face (the first time can take a few seconds)...', true);
+        try { descriptor = await Features.fromDataUrl(selfie); } catch (e) {}
+        msg($('mkMsg'), 'Getting your location...', true);
+      }
+      const r = await api('/attendance/mark', { ...(await getPos()), selfie, descriptor, session_id: sid });
+      msg($('mkMsg'), `Marked present (${r.distance_m} m from teacher)${r.face ? '. ' + r.face : ''}`, true); poll(); stats();
     } catch (e) { msg($('mkMsg'), e.message); }
   };
 }
 
 // ---------- Principal ----------
 function principal() {
-  $('view').innerHTML = `<div class="tabs"><button class="tab" data-t="overview">Overview</button><button class="tab" data-t="sessions">Sessions</button><button class="tab" data-t="defaulters">Defaulters</button><button class="tab" data-t="leaves">Leaves</button><button class="tab" data-t="users">Users</button></div><div id="tab"></div>`;
-  const tabs = { overview, sessions, defaulters, leaves, users };
+  $('view').innerHTML = `<div class="tabs"><button class="tab" data-t="overview">Overview</button><button class="tab" data-t="sessions">Sessions</button><button class="tab" data-t="defaulters">Defaulters</button><button class="tab" data-t="leaves">Leaves</button><button class="tab" data-t="users">Users</button><button class="tab" data-t="settings">Settings</button></div><div id="tab"></div>`;
+  const tabs = { overview, sessions, defaulters, leaves, users, settings };
   document.querySelector('.tabs').onclick = e => { const t = e.target.dataset.t; if (!t) return;
     clearInterval(timer); document.querySelectorAll('.tab').forEach(b => b.classList.toggle('on', b.dataset.t === t)); tabs[t](); };
   document.querySelector('.tab').click();
@@ -222,6 +245,14 @@ async function defaulters() {
       : '<span class="muted">No students below this level.</span>'; };
   $('go').onclick = load; load();
 }
+async function settings() {
+  $('tab').innerHTML = '<div class="card" id="settingsBox">Loading...</div><div class="card"><strong>Parent alert log</strong><div id="alog" class="muted">Loading...</div></div>';
+  try { await Features.renderSettings($('settingsBox')); } catch (e) { $('settingsBox').textContent = e.message; }
+  try {
+    const log = await api('/alerts/log');
+    $('alog').innerHTML = log.length ? '<table>' + log.slice(0, 30).map(l => '<tr><td>' + esc(l.name || l.student_id) + '<br><span class="muted">' + new Date(l.sent_at).toLocaleString() + '</span></td><td>' + esc(l.kind) + ' via ' + esc(l.channel) + '</td><td class="' + (l.status === 'sent' ? 'ok' : 'err') + '">' + esc(l.status) + '</td></tr>').join('') + '</table>' : 'No alerts sent yet.';
+  } catch (e) { $('alog').textContent = e.message; }
+}
 function leaves() { $('tab').innerHTML = '<div class="card" id="lv"></div>'; leavesPanel($('lv'), true); }
 async function users() {
   const [classes, list, asg] = await Promise.all([api('/classes'), api('/users'), api('/assignments')]);
@@ -244,10 +275,10 @@ async function users() {
       <label for="bt">One per line: name, email, parent phone (phone is for students, optional). Passwords are created for you.</label><textarea id="bt" rows="5" placeholder="Riya Shah, riya@mail.com"></textarea>
       <button id="bulk">Add all</button><div id="bMsg" class="msg"></div><pre id="bOut" style="white-space:pre-wrap"></pre></div>
     <div class="card" id="ulist"><table>${list.map(u => `<tr><td>${esc(u.name)}<br><span class="muted">${esc(u.email)}</span></td><td>${esc(u.role)}${u.class ? '<br><span class="muted">' + esc(u.class) + '</span>' : ''}</td>
-      <td><button class="ghost" data-r="${u.id}">Reset password</button></td></tr>`).join('')}</table></div>`;
+      <td><button class="ghost" data-r="${u.id}">Reset password</button>${u.role === 'student' ? ' <button class="ghost" data-f="' + u.id + '">Reset face</button>' : ''}</td></tr>`).join('')}</table></div>`;
   $('assign').onclick = async () => { try { await api('/assignments', { teacher_id: +$('at').value, class_id: +$('ac').value }); users(); } catch (e) { msg($('aMsg'), e.message); } };
   $('alist').onclick = async e => { const b = e.target.closest('button[data-ut]'); if (!b) return; await api('/assignments/remove', { teacher_id: +b.dataset.ut, class_id: +b.dataset.uc }); users(); };
-  $('ulist').onclick = async e => { const b = e.target.closest('button[data-r]'); if (!b) return; const pw = prompt('New password for this user (6+ characters)'); if (!pw) return;
+  $('ulist').onclick = async e => { const fb = e.target.closest('button[data-f]'); if (fb) { if (!confirm("Reset this student's saved face? Their next selfie becomes the new saved face.")) return; try { await Features.api('/api/face/' + fb.dataset.f, { method: 'DELETE' }); alert('Face reset'); } catch (err) { alert(err.message); } return; } const b = e.target.closest('button[data-r]'); if (!b) return; const pw = prompt('New password for this user (6+ characters)'); if (!pw) return;
     try { await api(`/users/${b.dataset.r}/password`, { password: pw }); alert('Password changed'); } catch (err) { alert(err.message); } };
   $('bulk').onclick = async () => { try {
     const r = await api('/users/bulk', { role: $('br').value, class_id: +$('bc').value, text: $('bt').value });
