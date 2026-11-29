@@ -5,8 +5,6 @@ const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
 
 types.setTypeParser(20, v => +v); // BIGINT and COUNT come back as numbers
-const RADIUS_M = +process.env.RADIUS_M || 100;        // student must be within this distance of teacher
-const MAX_ACCURACY = +process.env.MAX_ACCURACY || 100; // reject GPS readings worse than this (metres)
 const TZ = process.env.TZ_NAME || 'Asia/Kolkata';
 if (!process.env.DATABASE_URL) { console.error('DATABASE_URL is missing. See README.md'); process.exit(1); }
 if (!process.env.JWT_SECRET) console.warn('JWT_SECRET not set: everyone is logged out whenever the server restarts');
@@ -38,7 +36,9 @@ async function init() {
   ALTER TABLE users ADD COLUMN IF NOT EXISTS parent_phone TEXT;
   ALTER TABLE attendance ADD COLUMN IF NOT EXISTS selfie BYTEA;
   CREATE TABLE IF NOT EXISTS teacher_classes (teacher_id INTEGER, class_id INTEGER, PRIMARY KEY (teacher_id, class_id));
-  CREATE TABLE IF NOT EXISTS leaves (id SERIAL PRIMARY KEY, student_id INTEGER, from_date TEXT, to_date TEXT, reason TEXT, status TEXT DEFAULT 'pending', created_at BIGINT);`);
+  CREATE TABLE IF NOT EXISTS leaves (id SERIAL PRIMARY KEY, student_id INTEGER, from_date TEXT, to_date TEXT, reason TEXT, status TEXT DEFAULT 'pending', created_at BIGINT);
+  ALTER TABLE attendance ADD COLUMN IF NOT EXISTS face_score DOUBLE PRECISION;
+  ALTER TABLE attendance ADD COLUMN IF NOT EXISTS face_flag BOOLEAN;`);
   if (!(await one('SELECT 1 AS x FROM users LIMIT 1'))) {
     const email = (process.env.ADMIN_EMAIL || 'admin@college.com').toLowerCase();
     const pw = process.env.ADMIN_PASSWORD || crypto.randomBytes(4).toString('hex');
@@ -79,6 +79,7 @@ const getSession = async (req, res) => { // teacher: own sessions only; principa
   return s;
 };
 
+const features = require('./features')(app, { q, one, pool }, auth, TZ); // settings toggles, face matching, parent alerts
 const fails = new Map(); // login rate limit: 10 failures per 15 min per IP
 app.post('/api/login', h(async (req, res) => {
   const f = fails.get(req.ip);
@@ -205,15 +206,17 @@ app.post('/api/sessions/start', auth('teacher'), h(async (req, res) => {
     return res.status(400).json({ error: 'Class, subject and location are required' });
   if (!(await one('SELECT 1 AS x FROM teacher_classes WHERE teacher_id=$1 AND class_id=$2', [req.user.id, class_id])))
     return res.status(403).json({ error: 'You are not assigned to this class' });
-  if (!/^data:image\/jpeg;base64,/.test(photo || '')) return res.status(400).json({ error: 'Take a photo of the class first' });
-  if (accuracy > MAX_ACCURACY) return res.status(400).json({ error: `GPS is weak (±${Math.round(accuracy)} m). Move near a window and try again` });
-  const img = Buffer.from(photo.split(',')[1], 'base64');
-  if (img.length > 3.5e6) return res.status(400).json({ error: 'Photo is too large' });
+  const S = await features.getSettings();
+  const hasPhoto = /^data:image\/jpeg;base64,/.test(photo || '');
+  if (S.class_photo_required && !hasPhoto) return res.status(400).json({ error: 'Take a photo of the class first' });
+  if (accuracy > S.max_accuracy) return res.status(400).json({ error: `GPS is weak (±${Math.round(accuracy)} m). Move near a window and try again` });
+  const img = hasPhoto ? Buffer.from(photo.split(',')[1], 'base64') : null;
+  if (img && img.length > 3.5e6) return res.status(400).json({ error: 'Photo is too large' });
   await q("UPDATE sessions SET status='closed' WHERE teacher_id=$1 AND status='open'", [req.user.id]);
   const now = Date.now();
   const r = await one('INSERT INTO sessions(teacher_id,class_id,subject,lat,lon,accuracy,start_time,expires_at,photo) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id',
     [req.user.id, class_id, subject.trim(), lat, lon, accuracy, now, now + Math.min(+minutes || 10, 60) * 60000, img]);
-  res.json({ session_id: r.id, radius_m: RADIUS_M });
+  res.json({ session_id: r.id, radius_m: S.radius_m });
 }));
 app.post('/api/sessions/:id/close', auth('teacher'), h(async (req, res) => {
   const s = await getSession(req, res); if (!s) return;
@@ -260,19 +263,22 @@ app.post('/api/attendance/mark', auth('student'), h(async (req, res) => {
   const { session_id, lat, lon, accuracy, selfie } = req.body;
   if (!validGps(req.body)) return res.status(400).json({ error: 'Location is required' });
   const hasSelfie = /^data:image\/jpeg;base64,/.test(selfie || '');
-  if (process.env.REQUIRE_SELFIE !== 'false' && !hasSelfie) return res.status(400).json({ error: 'Take a selfie to mark attendance' });
+  const S = await features.getSettings();
+  if (S.selfie_required && !hasSelfie) return res.status(400).json({ error: 'Take a selfie to mark attendance' });
   const selfieImg = hasSelfie ? Buffer.from(selfie.split(',')[1], 'base64') : null;
   if (selfieImg && selfieImg.length > 1.5e6) return res.status(400).json({ error: 'Selfie is too large' });
   const s = await one("SELECT * FROM sessions WHERE id=$1 AND status='open' AND expires_at>$2 AND class_id=$3", [+session_id || 0, Date.now(), req.user.class_id]);
   if (!s) return res.status(400).json({ error: 'No open session for your class' });
-  if (accuracy > MAX_ACCURACY) return res.status(400).json({ error: `GPS is weak (±${Math.round(accuracy)} m). Try again` });
+  if (accuracy > S.max_accuracy) return res.status(400).json({ error: `GPS is weak (±${Math.round(accuracy)} m). Try again` });
   const d = distanceM(s.lat, s.lon, lat, lon);
-  if (d > RADIUS_M) return res.status(403).json({ error: `You are ${Math.round(d)} m from the teacher. Move within ${RADIUS_M} m` });
+  if (d > S.radius_m) return res.status(403).json({ error: `You are ${Math.round(d)} m from the teacher. Move within ${S.radius_m} m` });
+  const face = await features.checkFace(req.user.id, req.body.descriptor);
+  if (!face.ok) return res.status(403).json({ error: face.message });
   try {
-    await q('INSERT INTO attendance(session_id,student_id,lat,lon,accuracy,distance_m,marked_at,selfie) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)',
-      [s.id, req.user.id, lat, lon, accuracy, d, Date.now(), selfieImg]);
+    await q('INSERT INTO attendance(session_id,student_id,lat,lon,accuracy,distance_m,marked_at,selfie,face_score,face_flag) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)',
+      [s.id, req.user.id, lat, lon, accuracy, d, Date.now(), selfieImg, face.distance ?? null, face.flagged ?? null]);
   } catch (e) { if (!dup(e)) throw e; return res.status(409).json({ error: 'Attendance already marked' }); }
-  res.json({ ok: true, distance_m: Math.round(d) });
+  res.json({ ok: true, distance_m: Math.round(d), face: face.message || null, flagged: !!face.flagged });
 }));
 app.get('/api/student/stats', auth('student'), h(async (req, res) => res.json(await q(
   `SELECT s.subject, COUNT(*) AS total, COUNT(a.id) AS present FROM sessions s
@@ -281,6 +287,7 @@ app.get('/api/student/stats', auth('student'), h(async (req, res) => res.json(aw
 // ---------- Leave requests ----------
 app.post('/api/leaves', auth('student'), h(async (req, res) => {
   const { from_date, to_date, reason } = req.body;
+  if (!(await features.getSettings()).leave_enabled) return res.status(403).json({ error: 'Leave requests are turned off' });
   if (!isDate(from_date) || !isDate(to_date) || from_date > to_date || !(reason || '').trim())
     return res.status(400).json({ error: 'Enter valid dates (from before to) and a reason' });
   await q('INSERT INTO leaves(student_id,from_date,to_date,reason,created_at) VALUES ($1,$2,$3,$4,$5)', [req.user.id, from_date, to_date, reason.trim().slice(0, 300), Date.now()]);
