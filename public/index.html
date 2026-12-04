@@ -181,15 +181,16 @@ function student() {
       <label for="lr">Reason</label><input id="lr"><button id="lsend">Send request</button><div id="lmsg" class="msg"></div><div id="lv" style="margin-top:12px"></div></div>`;
   let sid = null;
   let cfg = {};
-  try { Features.api('/api/settings').then(d => { cfg = d.values; if (cfg.selfie_required === false) $('sf').previousElementSibling.textContent = 'Selfie (optional)'; }).catch(() => {}); } catch (e) {}
+  const cfgReady = (async () => { try { cfg = (await Features.api('/api/settings')).values; } catch (e) {} })();
   const stats = async () => { const s = await api('/student/stats');
     $('stats').innerHTML = s.length ? '<table>' + s.map(x => { const p = Math.round(100 * x.present / x.total);
       return `<tr><td>${esc(x.subject)}</td><td class="${p < 75 ? 'err' : 'ok'}">${p}% (${x.present}/${x.total})</td></tr>`; }).join('') + '</table><p class="muted">Below 75% is shown in red.</p>' : '<span class="muted">No lectures recorded yet.</span>'; };
   const poll = async () => {
+    await cfgReady;
     const d = await api('/sessions/active'); sid = d.session && d.session.id;
     $('status').textContent = !d.session ? 'No open session for your class right now.'
       : d.already_marked ? `Attendance marked for ${d.session.subject}.` : `${d.session.subject} is open. Stay within the class area and tap below.`;
-    $('markBtn').classList.toggle('hidden', !d.session || d.already_marked); $('sfWrap').classList.toggle('hidden', !d.session || d.already_marked);
+    $('markBtn').classList.toggle('hidden', !d.session || d.already_marked); $('sfWrap').classList.toggle('hidden', cfg.selfie_required === false || !d.session || d.already_marked);
   };
   poll(); stats(); timer = setInterval(poll, 5000);
   leavesPanel($('lv'), false);
@@ -215,8 +216,16 @@ function student() {
 function principal() {
   $('view').innerHTML = `<div class="tabs"><button class="tab" data-t="overview">Overview</button><button class="tab" data-t="sessions">Sessions</button><button class="tab" data-t="defaulters">Defaulters</button><button class="tab" data-t="leaves">Leaves</button><button class="tab" data-t="users">Users</button><button class="tab" data-t="settings">Settings</button></div><div id="tab"></div>`;
   const tabs = { overview, sessions, defaulters, leaves, users, settings };
+  let busy = false, pending = null; // one tab loads at a time; a quick second tap is remembered, so screens never overwrite each other
+  const openTab = async t => {
+    busy = true; clearInterval(timer);
+    try { await tabs[t](); } catch (err) { if ($('tab')) $('tab').textContent = err.message; }
+    busy = false;
+    if (pending) { const n = pending; pending = null; openTab(n); }
+  };
   document.querySelector('.tabs').onclick = e => { const t = e.target.dataset.t; if (!t) return;
-    clearInterval(timer); document.querySelectorAll('.tab').forEach(b => b.classList.toggle('on', b.dataset.t === t)); tabs[t](); };
+    document.querySelectorAll('.tab').forEach(b => b.classList.toggle('on', b.dataset.t === t));
+    if (busy) pending = t; else openTab(t); };
   document.querySelector('.tab').click();
 }
 async function overview() {
@@ -238,12 +247,12 @@ async function sessions() {
 async function defaulters() {
   $('tab').innerHTML = `<div class="card"><label for="mn">Show students below (%)</label><input id="mn" type="number" value="75" min="1" max="100"><button id="go">Show</button></div><div class="card" id="dl"></div>`;
   const load = async () => { const list = await api('/principal/defaulters?min=' + (+$('mn').value || 75));
-    $('dl').innerHTML = list.length ? '<table>' + list.map(s => { const p = Math.round(100 * s.present / s.total), ph = s.parent_phone ? (s.parent_phone.length === 10 ? '91' + s.parent_phone : s.parent_phone) : '';
+    if (!$('dl')) return; $('dl').innerHTML = list.length ? '<table>' + list.map(s => { const p = Math.round(100 * s.present / s.total), ph = s.parent_phone ? (s.parent_phone.length === 10 ? '91' + s.parent_phone : s.parent_phone) : '';
       const text = encodeURIComponent(`Dear parent, ${s.name}'s attendance is ${p}% (${s.present} of ${s.total} lectures). Please make sure they attend regularly.`);
       return `<tr><td>${esc(s.name)}<br><span class="muted">${esc(s.class)}</span></td><td class="err">${p}%</td>
         <td>${ph ? `<a href="https://wa.me/${ph}?text=${text}" target="_blank" rel="noopener">Message parent</a>` : '<span class="muted">No phone</span>'}</td></tr>`; }).join('') + '</table>'
       : '<span class="muted">No students below this level.</span>'; };
-  $('go').onclick = load; load();
+  $('go').onclick = load; await load();
 }
 async function settings() {
   $('tab').innerHTML = '<div class="card" id="settingsBox">Loading...</div><div class="card"><strong>Parent alert log</strong><div id="alog" class="muted">Loading...</div></div>';
