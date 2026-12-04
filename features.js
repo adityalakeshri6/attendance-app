@@ -6,10 +6,10 @@
 const SCHEMA = [
   { key: 'radius_m', group: 'Attendance', label: 'Allowed distance (metres)', type: 'number', def: +process.env.RADIUS_M || 100 },
   { key: 'max_accuracy', group: 'Attendance', label: 'Reject GPS worse than (metres)', type: 'number', def: +process.env.MAX_ACCURACY || 100 },
-  { key: 'selfie_required', group: 'Attendance', label: 'Student selfie required', type: 'bool', def: process.env.REQUIRE_SELFIE !== 'false' },
+  { key: 'selfie_required', group: 'Attendance', label: 'Student selfie required', type: 'bool', def: process.env.REQUIRE_SELFIE === 'true' },
   { key: 'class_photo_required', group: 'Attendance', label: 'Teacher class photo required', type: 'bool', def: true },
   { key: 'leave_enabled', group: 'Attendance', label: 'Leave requests', type: 'bool', def: true },
-  { key: 'face_mode', group: 'Face matching', label: 'Face matching', type: 'select', options: ['off', 'warn', 'strict'], def: 'warn',
+  { key: 'face_mode', group: 'Face matching', label: 'Face matching', type: 'select', options: ['off', 'warn', 'strict'], def: 'off',
     help: 'off = ignore, warn = allow but flag mismatches, strict = block mismatches' },
   { key: 'face_threshold', group: 'Face matching', label: 'Match strictness (lower = stricter)', type: 'number', def: 0.5, help: '0.4 strict, 0.5 normal, 0.6 lenient' },
   { key: 'face_auto_enroll', group: 'Face matching', label: 'Save face from first attendance selfie', type: 'bool', def: true },
