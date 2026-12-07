@@ -71,7 +71,7 @@
   <aside class="hero">
     <div>
       <div class="top2">
-        <div class="brand"><span class="logo"><span class="ms">school</span></span><div><strong>Attendance</strong><small>College Portal</small></div></div>
+        <div class="brand"><span class="logo"><span class="ms">school</span></span><div><strong>Attendance</strong><small>Class Portal</small></div></div>
         <span class="pillx">Academic Portal</span>
       </div>
     </div>
@@ -84,15 +84,15 @@
         <div><span class="ms">fact_check</span><b>Faculty roll</b><small>Instant roster updates</small></div>
       </div>
     </div>
-    <footer>Contact your college registrar for account access</footer>
+    <footer>Contact your administrator for account access</footer>
   </aside>
   <section class="signin"><div>
     <h2>Attendance</h2>
-    <p class="muted">Log in with the account your college gave you.</p>
+    <p class="muted">Log in with the account you were given.</p>
     <div class="tabs" role="tablist" aria-label="Account type"><button class="tab on" data-role="student">Student</button><button class="tab" data-role="faculty">Faculty</button></div>
     <div class="card">
-      <label for="email">Email</label><div class="fi"><span class="ms">mail</span><input id="email" type="email" placeholder="you@college.edu" autocomplete="username"></div>
-      <small id="roleHint" class="muted">Use the email address your college issued you.</small>
+      <label for="email">Email</label><div class="fi"><span class="ms">mail</span><input id="email" type="email" placeholder="you@example.com" autocomplete="username"></div>
+      <small id="roleHint" class="muted">Use the email address you were given.</small>
       <label for="pw">Password</label><div class="fi"><span class="ms">lock</span><input id="pw" type="password" placeholder="Enter your password" autocomplete="current-password"><button type="button" id="showPw" aria-label="Show password"><span class="ms">visibility</span></button></div>
       <button id="loginBtn">Log in</button><div id="loginMsg" class="msg err"></div>
     </div>
@@ -101,7 +101,7 @@
 </div>
 <div id="app" class="hidden">
   <header class="top">
-    <div class="brand"><i><span class="ms">school</span></i><div><strong>Attendance</strong><small>College Portal</small></div></div>
+    <div class="brand"><i><span class="ms">school</span></i><div><strong>Attendance</strong><small>Class Portal</small></div></div>
     <div class="who"><div><h1 id="who"></h1><span id="role" class="muted"></span></div><button class="ghost" id="pwBtn">Password</button><button class="ghost" id="logout">Log out</button></div>
   </header>
   <main><div id="view"></div></main>
@@ -186,16 +186,13 @@ async function leavesPanel(el, canDecide) {
 
 // ---------- Teacher ----------
 async function teacher() {
-  const classes = await api('/classes'); let photo = null;
-  let cfg = {}; try { cfg = (await Features.api('/api/settings')).values; } catch (e) {}
+  const classes = await api('/classes');
   $('view').innerHTML = `
     <div class="card"><button class="ghost" id="checkin">Mark my attendance</button><div id="ciMsg" class="msg"></div></div>
     <div class="card" id="startCard">
       <label for="cls">Class</label><select id="cls">${classes.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select>
       <label for="subj">Subject</label><input id="subj" placeholder="e.g. Java">
       <label for="mins">Open for (minutes)</label><input id="mins" type="number" value="10" min="1" max="60">
-      <label for="ph">Photo of the students in class</label><input id="ph" type="file" accept="image/*" capture="environment">
-      <img id="prev" class="photo hidden" alt="Class photo preview" style="margin-top:10px">
       <button id="startBtn">Start attendance</button><div id="stMsg" class="msg"></div>
     </div>
     <div class="card hidden" id="liveCard"><div id="panel"></div><button id="closeBtn">Close session</button></div>
@@ -205,25 +202,12 @@ async function teacher() {
   $('checkin').onclick = async () => {
     try { await api('/teacher/checkin', await getPos()); msg($('ciMsg'), 'Your attendance is marked for today', true); } catch (e) { msg($('ciMsg'), e.message); }
   };
-  $('ph').onchange = async e => {
-    try { photo = e.target.files[0] ? await resize(e.target.files[0]) : null; $('prev').src = photo || ''; $('prev').classList.toggle('hidden', !photo); }
-    catch (err) { msg($('stMsg'), err.message); }
-  };
   $('startBtn').onclick = async () => {
     try {
-      if (!photo && cfg.class_photo_required !== false) throw new Error('Take a photo of the students first');
       msg($('stMsg'), 'Getting your location...', true);
-      const r = await api('/sessions/start', { ...(await getPos()), photo, class_id: +$('cls').value, subject: $('subj').value.trim(), minutes: +$('mins').value });
+      const r = await api('/sessions/start', { ...(await getPos()), class_id: +$('cls').value, subject: $('subj').value.trim(), minutes: +$('mins').value });
       msg($('stMsg'), '', true); $('startCard').classList.add('hidden'); $('liveCard').classList.remove('hidden');
       const refresh = await sessionPanel($('panel'), r.session_id, true);
-      if (cfg.class_photo_match && photo) (async () => { // auto-tick students found in the class photo
-        try {
-          const img = new Image(); img.src = photo; await img.decode();
-          const m = await Features.matchClassPhoto(img, +$('cls').value, cfg.face_threshold);
-          for (const id of m.presentIds) await api('/sessions/' + r.session_id + '/override', { student_id: id, present: true });
-          refresh();
-        } catch (e) {}
-      })();
       timer = setInterval(refresh, 5000);
       $('closeBtn').onclick = async () => { await api(`/sessions/${r.session_id}/close`, {}); clearInterval(timer); teacher(); };
     } catch (e) { msg($('stMsg'), e.message); }
@@ -390,7 +374,7 @@ async function users() {
 // Login screen extras (look only: the real login is above)
 document.querySelectorAll('[data-role]').forEach(b => b.onclick = () => {
   document.querySelectorAll('[data-role]').forEach(x => x.classList.toggle('on', x === b));
-  $('roleHint').textContent = b.dataset.role === 'faculty' ? 'Teachers and the principal log in here with their college email.' : 'Use the email address your college issued you.'; });
+  $('roleHint').textContent = b.dataset.role === 'faculty' ? 'Teachers and the principal log in here.' : 'Use the email address you were given.'; });
 $('showPw').onclick = () => { const hide = $('pw').type === 'password'; $('pw').type = hide ? 'text' : 'password'; $('showPw').firstChild.textContent = hide ? 'visibility_off' : 'visibility'; };
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 start();
