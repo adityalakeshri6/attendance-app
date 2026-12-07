@@ -7,13 +7,11 @@ const SCHEMA = [
   { key: 'radius_m', group: 'Attendance', label: 'Allowed distance (metres)', type: 'number', def: +process.env.RADIUS_M || 100 },
   { key: 'max_accuracy', group: 'Attendance', label: 'Reject GPS worse than (metres)', type: 'number', def: +process.env.MAX_ACCURACY || 100 },
   { key: 'selfie_required', group: 'Attendance', label: 'Student selfie required', type: 'bool', def: process.env.REQUIRE_SELFIE === 'true' },
-  { key: 'class_photo_required', group: 'Attendance', label: 'Teacher class photo required', type: 'bool', def: true },
   { key: 'leave_enabled', group: 'Attendance', label: 'Leave requests', type: 'bool', def: true },
   { key: 'face_mode', group: 'Face matching', label: 'Face matching', type: 'select', options: ['off', 'warn', 'strict'], def: 'off',
     help: 'off = ignore, warn = allow but flag mismatches, strict = block mismatches' },
   { key: 'face_threshold', group: 'Face matching', label: 'Match strictness (lower = stricter)', type: 'number', def: 0.5, help: '0.4 strict, 0.5 normal, 0.6 lenient' },
   { key: 'face_auto_enroll', group: 'Face matching', label: 'Save face from first attendance selfie', type: 'bool', def: true },
-  { key: 'class_photo_match', group: 'Face matching', label: 'Auto-tick students found in class photo', type: 'bool', def: false },
   { key: 'alerts_enabled', group: 'Parent alerts', label: 'Automatic parent alerts', type: 'bool', def: false },
   { key: 'alert_channel', group: 'Parent alerts', label: 'Send via', type: 'select', options: ['manual', 'whatsapp', 'sms'], def: 'manual' },
   { key: 'alert_threshold', group: 'Parent alerts', label: 'Alert when attendance % below', type: 'number', def: 75 },
@@ -37,6 +35,7 @@ module.exports = (app, { q, one, pool }, auth, TZ = 'Asia/Kolkata') => {
     const rows = await q('SELECT key, value FROM app_settings');
     cache = { ...DEFAULTS };
     rows.forEach(r => (cache[r.key] = r.value));
+    cache.class_photo_required = false; cache.class_photo_match = false; // class photos are switched off
     cacheAt = Date.now();
     return cache;
   }
@@ -128,7 +127,7 @@ module.exports = (app, { q, one, pool }, auth, TZ = 'Asia/Kolkata') => {
     students.filter(s => s.total > 0 && 100 * s.present / s.total < S.alert_threshold).forEach(s => {
       const pct = Math.round(100 * s.present / s.total);
       jobs.push({ st: s, kind: 'low', days: S.alert_cooldown_days, short: `${pct}% attendance`,
-        full: `Dear Parent, ${s.name}'s attendance is ${pct}%, below the required ${S.alert_threshold}%. Please contact the college.` });
+        full: `Dear Parent, ${s.name}'s attendance is ${pct}%, below the required ${S.alert_threshold}%. Please contact the administration.` });
     });
     if (S.alert_absent_today) {
       const day = new Date().toLocaleDateString('en-CA', { timeZone: TZ });
